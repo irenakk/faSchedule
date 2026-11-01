@@ -17,16 +17,20 @@ go run .
 
 ## Usage
 
-`/start` and `/help` explain the format. Send the group name and a date range in one message, separated by `;`, with dates as `MM-DD`:
+`/start` and `/help` explain the format. Send the group name and a date range in one message, separated by `;`:
 
 ```
-<group>;02-09;02-14
+ПИ22-4в;11-03;11-08
 ```
+
+Dates are `MM-DD`, and the year is filled in automatically: the start date gets the year that puts it closest to today, and the end date is the first such day after the start. So `12-28;01-10` works across the new year, and asking for `01-12;01-17` in late December gives next January. If you need a specific year, write the full date, e.g. `2027-01-12`. Spaces around `;` are fine. One request can cover up to 31 days.
+
+If the message can't be parsed, the group isn't found, or ruz.fa.ru doesn't answer, the bot replies with what went wrong instead of crashing.
 
 The bot calls two endpoints of `https://ruz.fa.ru/api`:
 
-- `GET /search?term=<group>&type=group` to find the group id (the first match is used)
-- `GET /schedule/group/<id>?start=2026-02-09&finish=2026-02-14&lng=1` to get the classes
+- `GET /search?term=<group>&type=group` to find the group id (an exact name match wins, otherwise the first result)
+- `GET /schedule/group/<id>?start=2026-11-03&finish=2026-11-08&lng=1` to get the classes
 
 Each class is sent back as a separate message: date and weekday, time, discipline and type of class, room, lecturer.
 
@@ -35,16 +39,15 @@ Each class is sent back as a separate message: date and weekday, time, disciplin
 ```
 main.go      config, bot setup, shutdown on SIGINT/SIGTERM
 config/      reads TELEGRAM_TOKEN from config.env or the environment
-handler/     Telegram update loop, commands, message parsing
+handler/     Telegram update loop, commands, request parsing (request.go)
 service/     HTTP client for ruz.fa.ru
 model/       Group and Class structs for the API JSON
 ```
 
-## Known limitations
+## Tests
 
-- The year is hardcoded, dates are always sent as `2026-MM-DD`.
-- No input validation yet. A message without two `;`, or a group the search can't find, makes the handler panic and the bot stops. Network errors in `service/` also exit the process (`os.Exit` / `log.Fatal`).
-- Spaces around `;` aren't trimmed, so `group; 02-09; 02-14` won't work.
-- If there are no classes in the range, the bot sends nothing.
-- The API base URL is hardcoded in `main.go`.
-- No tests yet.
+```bash
+go test ./...
+```
+
+Request parsing (formats, year rollover, errors) is covered in `handler/request_test.go`, the ruz.fa.ru client in `service/schedule_test.go` with a fake HTTP server.
