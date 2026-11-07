@@ -2,11 +2,17 @@ package handler
 
 import (
 	"context"
+	"errors"
 	"faSchedule/service"
+	"fmt"
 	tgbotapi "github.com/go-telegram-bot-api/telegram-bot-api/v5"
 	"log"
-	"strings"
+	"time"
 )
+
+const formatHint = "Напиши номер группы, дату начала и дату окончания через ;\n" +
+	"Даты в формате ММ-ДД, например:\nПИ22-4в;11-03;11-08\n\n" +
+	"Год подставится сам. Если нужен конкретный год, можно написать дату полностью: 2027-01-12."
 
 type TelegramHandler struct {
 	service service.ScheduleService
@@ -34,40 +40,74 @@ func (h TelegramHandler) StartTelegramListener(ctx context.Context, bot *tgbotap
 			if update.Message == nil {
 				continue
 			}
-
-			chatID := update.Message.Chat.ID
-
-			if update.Message.IsCommand() {
-				switch update.Message.Command() {
-				case "start":
-					msg := tgbotapi.NewMessage(chatID, "Привет! Чтобы получить расписание группы, напиши её номер, дату начала и окончания периода в формате ММ-ДД через ;.")
-					if _, err := bot.Send(msg); err != nil {
-						log.Println("bot send error:", err)
-					}
-				case "help":
-					msg := tgbotapi.NewMessage(chatID, "Чтобы получить расписание группы, напиши её номер, дату начала и окончания периода в формате ММ-ДД через ;.")
-					if _, err := bot.Send(msg); err != nil {
-						log.Println("bot send error:", err)
-					}
-				default:
-					msg := tgbotapi.NewMessage(chatID, "Неизвестная команда")
-					bot.Send(msg)
-				}
-				continue
-			}
-
-			texts := strings.Split(update.Message.Text, ";")
-			group, err := h.service.GetGroup(texts[0])
-			if err != nil {
-				log.Println(err)
-			}
-			schedules, err := h.service.GetSchedules(group.Id, "2026-"+texts[1], "2026-"+texts[2])
-			if err != nil {
-				log.Println(err)
-			}
-			for _, schedule := range schedules {
-				bot.Send(tgbotapi.NewMessage(chatID, schedule.Date+", "+schedule.DayOfWeekString+"\n"+schedule.BeginLesson+" - "+schedule.EndLesson+"\n"+schedule.Discipline+" ("+schedule.KindOfWork+") "+"\nАудитория: "+schedule.Auditorium+"\n"+schedule.LecturerRank+" "+schedule.LecturerName+" ("+schedule.LecturerEmail+") "))
-			}
+			h.safeHandle(bot, update.Message)
 		}
+	}
+}
+
+// safeHandle makes sure that one bad message can't stop the whole bot.
+func (h TelegramHandler) safeHandle(bot *tgbotapi.BotAPI, msg *tgbotapi.Message) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("panic while handling message %q: %v", msg.Text, r)
+			h.send(bot, msg.Chat.ID, "Что-то пошло не так, попробуй ещё раз.")
+		}
+	}()
+	h.handleMessage(bot, msg)
+}
+
+func (h TelegramHandler) handleMessage(bot *tgbotapi.BotAPI, msg *tgbotapi.Message) {
+	chatID := msg.Chat.ID
+
+	if msg.IsCommand() {
+		switch msg.Command() {
+		case "start":
+			h.send(bot, chatID, "Привет! Я присылаю расписание групп Финансового университета.\n\n"+formatHint)
+		case "help":
+			h.send(bot, chatID, formatHint)
+		default:
+			h.send(bot, chatID, "Неизвестная команда")
+		}
+		return
+	}
+
+	req, err := parseRequest(msg.Text, time.Now().In(moscow))
+	if err != nil {
+		h.send(bot, chatID, err.Error()+"\n\n"+formatHint)
+		return
+	}
+
+	group, err := h.service.GetGroup(req.Group)
+	if errors.Is(err, service.ErrGroupNotFound) {
+		h.send(bot, chatID, fmt.Sprintf("Группа «%s» не найдена. Проверь название, например ПИ22-4в.", req.Group))
+		return
+	}
+	if err != nil {
+		log.Println(err)
+		h.send(bot, chatID, "Не получилось связаться с ruz.fa.ru, попробуй чуть позже.")
+		return
+	}
+
+	schedules, err := h.service.GetSchedules(group.Id, req.Start, req.Finish)
+	if err != nil {
+		log.Println(err)
+		h.send(bot, chatID, "Не получилось получить расписание с ruz.fa.ru, попробуй чуть позже.")
+		return
+	}
+
+	if len(schedules) == 0 {
+		h.send(bot, chatID, fmt.Sprintf("У группы %s нет занятий с %s по %s.",
+			req.Group, req.Start.Format("02.01.2006"), req.Finish.Format("02.01.2006")))
+		return
+	}
+
+	for _, schedule := range schedules {
+		h.send(bot, chatID, schedule.Date+", "+schedule.DayOfWeekString+"\n"+schedule.BeginLesson+" - "+schedule.EndLesson+"\n"+schedule.Discipline+" ("+schedule.KindOfWork+") "+"\nАудитория: "+schedule.Auditorium+"\n"+schedule.LecturerRank+" "+schedule.LecturerName+" ("+schedule.LecturerEmail+") ")
+	}
+}
+
+func (h TelegramHandler) send(bot *tgbotapi.BotAPI, chatID int64, text string) {
+	if _, err := bot.Send(tgbotapi.NewMessage(chatID, text)); err != nil {
+		log.Println("bot send error:", err)
 	}
 }

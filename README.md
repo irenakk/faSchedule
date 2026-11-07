@@ -51,3 +51,8 @@ go test ./...
 ```
 
 Request parsing (formats, year rollover, errors) is covered in `handler/request_test.go`, the ruz.fa.ru client in `service/schedule_test.go` with a fake HTTP server.
+
+## TODO
+
+- Group classes by day into one message, a long range sends a lot of messages.
+- Move the API base URL from `main.go` into the config.
